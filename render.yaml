@@ -1,0 +1,99 @@
+# ============================================================================
+# OliveConnect - Render Blueprint (100% free, no credit card)
+#
+#   Backend  : Docker web service, free plan (512 MB / 0.1 CPU), sleeps when idle
+#   Frontend : static site on Render's global CDN
+#   Database : MongoDB Atlas free cluster (M0) - created manually, see DEPLOY_RENDER.md
+#
+# Why this shape:
+#   The static site rewrites /api/* to the backend, so the browser only ever
+#   talks to ONE origin. That removes CORS from the picture entirely.
+# ============================================================================
+
+services:
+  # --------------------------------------------------------------------------
+  # Spring Boot API
+  # --------------------------------------------------------------------------
+  - type: web
+    name: oliveconnect-api
+    runtime: docker
+    plan: free
+    region: frankfurt          # closest free region to Sfax
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /actuator/health
+    autoDeployTrigger: commit
+
+    envVars:
+      # Paste your Atlas connection string here in the Render dashboard.
+      # sync: false keeps the value out of git.
+      - key: SPRING_DATA_MONGODB_URI
+        sync: false
+
+      # Render generates a strong secret at first deploy. Never commit one.
+      - key: JWT_SECRET
+        generateValue: true
+
+      - key: SPRING_PROFILES_ACTIVE
+        value: docker
+
+      # Same-origin through the static site, so CORS only needs the site origin.
+      - key: APP_CORS_ALLOWED_ORIGINS
+        value: https://oliveconnect-web.onrender.com
+
+      # 512 MB container: keep the JVM well inside the box.
+      - key: JAVA_TOOL_OPTIONS
+        value: >-
+          -Xmx256m
+          -Xss512k
+          -XX:MaxMetaspaceSize=112m
+          -XX:ReservedCodeCacheSize=32m
+          -XX:+UseSerialGC
+          -XX:TieredStopAtLevel=1
+
+      # Scheduled weather/maturity import. Set to false to save CPU on free tier.
+      - key: IMPORTS_ENABLED
+        value: "true"
+
+  # --------------------------------------------------------------------------
+  # Angular SPA (static CDN, no compute, never sleeps)
+  # --------------------------------------------------------------------------
+  - type: web
+    name: oliveconnect-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build -- --configuration production
+    staticPublishPath: ./dist/frontend/browser
+    autoDeployTrigger: commit
+
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+
+    headers:
+      - path: /index.html
+        name: Cache-Control
+        value: no-store, no-cache, must-revalidate
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
+
+    routes:
+      # API proxy. Server-side rewrite, so the browser stays same-origin.
+      - type: rewrite
+        source: /api/*
+        destination: https://oliveconnect-api.onrender.com/api/*
+
+      # Swagger UI and OpenAPI passthrough
+      - type: rewrite
+        source: /swagger-ui/*
+        destination: https://oliveconnect-api.onrender.com/swagger-ui/*
+      - type: rewrite
+        source: /v3/api-docs/*
+        destination: https://oliveconnect-api.onrender.com/v3/api-docs/*
+
+      # Angular deep links -> index.html. Must stay LAST.
+      - type: rewrite
+        source: /*
+        destination: /index.html

@@ -26,3 +26,8 @@ backups/
 
 # Git
 .git.bak/
+
+# Local runtime data (not for GitHub)
+.localdb/
+deploy/logs/
+Rapport_OliveConnect_corrige.docx

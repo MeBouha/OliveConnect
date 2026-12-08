@@ -1,4 +1,4 @@
-import { DatePipe } from '@angular/common';
+import { DatePipe, DecimalPipe } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
@@ -18,7 +18,7 @@ import { EmptyStateComponent, PageHeaderComponent, SkeletonRowsComponent, Status
   selector: 'app-alerts',
   standalone: true,
   imports: [
-    DatePipe, FormsModule, MatButtonModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatIconModule,
+    DatePipe, DecimalPipe, FormsModule, MatButtonModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatIconModule,
     PageHeaderComponent, StatusComponent, EmptyStateComponent, SkeletonRowsComponent
   ],
   template: `
@@ -55,6 +55,31 @@ import { EmptyStateComponent, PageHeaderComponent, SkeletonRowsComponent, Status
               <textarea matInput name="description" [(ngModel)]="form.description" required rows="2"
                         placeholder="Ex. : mouche de l'olive observée sur la parcelle nord"></textarea>
             </mat-form-field>
+          </div>
+          <div class="geo-row span-all">
+            <div class="geo-info">
+              <mat-icon>my_location</mat-icon>
+              @if (geoState() === 'locating') {
+                <span>Localisation en cours…</span>
+              } @else if (geo()) {
+                <span>Position GPS : {{ geo()!.lat | number: '1.5-5' }}, {{ geo()!.lng | number: '1.5-5' }}
+                  <em>(±{{ geo()!.accuracy | number: '1.0-0' }} m)</em></span>
+              } @else if (geoState() === 'denied') {
+                <span>Géolocalisation refusée — la position de l'oliveraie sera utilisée.</span>
+              } @else if (geoState() === 'unsupported') {
+                <span>Géolocalisation non disponible — la position de l'oliveraie sera utilisée.</span>
+              } @else {
+                <span>Position de l'oliveraie utilisée par défaut.</span>
+              }
+            </div>
+            <div class="geo-actions">
+              <button mat-stroked-button type="button" (click)="locate()" [disabled]="geoState() === 'locating'">
+                <mat-icon>gps_fixed</mat-icon> Ma position
+              </button>
+              @if (geo()) {
+                <button mat-button type="button" (click)="clearGeo()">Utiliser l'oliveraie</button>
+              }
+            </div>
           </div>
           <div class="form-actions">
             <button mat-button type="button" (click)="showCreate.set(false)">Annuler</button>
@@ -136,6 +161,15 @@ import { EmptyStateComponent, PageHeaderComponent, SkeletonRowsComponent, Status
     .meta .mat-icon { font-size: 15px; width: 15px; height: 15px; }
     .alert-actions { display: flex; gap: 8px; align-self: center; flex-wrap: wrap; }
     mat-option .mat-icon { vertical-align: -5px; }
+    .geo-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 10px 14px; border: 1px dashed var(--border); border-radius: var(--radius);
+      background: var(--neutral-bg); font-size: 13px; color: var(--ink-2);
+    }
+    .geo-info { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+    .geo-info .mat-icon { font-size: 18px; width: 18px; height: 18px; color: var(--olive-700); }
+    .geo-info em { font-style: normal; color: var(--ink-3); }
+    .geo-actions { display: inline-flex; gap: 6px; flex-wrap: wrap; }
   `]
 })
 export class AlertsComponent implements OnInit {
@@ -163,6 +197,10 @@ export class AlertsComponent implements OnInit {
   readonly filtered = computed(() => this.alerts().filter(alert => this.matches(alert, this.filter())));
 
   form = { orchardId: '', type: 'MATURITY_OPTIMAL', description: '' };
+
+  /** Browser position, when the user allows it. GeoJSON order is [lng, lat]. */
+  readonly geo = signal<{ lat: number; lng: number; accuracy: number } | null>(null);
+  readonly geoState = signal<'idle' | 'locating' | 'denied' | 'unsupported'>('idle');
 
   ngOnInit(): void {
     this.load();
@@ -199,6 +237,9 @@ export class AlertsComponent implements OnInit {
 
   toggleCreate(): void {
     this.showCreate.set(!this.showCreate());
+    if (this.showCreate()) {
+      this.locate();
+    }
     if (this.showCreate() && !this.orchards().length) {
       this.orchardService.list({ size: 100 }).subscribe(page => {
         this.orchards.set(page.content);
@@ -216,12 +257,16 @@ export class AlertsComponent implements OnInit {
       type: this.form.type,
       description: this.form.description.trim(),
       status: 'OPEN',
-      location: orchard?.geometry ?? { type: 'Point', coordinates: [10.76, 34.74] }
+      location: this.geo()
+        ? { type: 'Point', coordinates: [this.geo()!.lng, this.geo()!.lat] }
+        : (orchard?.geometry ?? { type: 'Point', coordinates: [10.76, 34.74] })
     }).subscribe({
       next: () => {
         this.saving.set(false);
         this.notify.success('Alerte envoyée');
         this.form.description = '';
+        this.geo.set(null);
+        this.geoState.set('idle');
         this.showCreate.set(false);
         this.load();
       },
@@ -230,6 +275,34 @@ export class AlertsComponent implements OnInit {
         this.notify.error(error);
       }
     });
+  }
+
+  /** Ask the browser for the current position. Silently degrades to the orchard geometry. */
+  locate(): void {
+    if (!('geolocation' in navigator)) {
+      this.geoState.set('unsupported');
+      return;
+    }
+    this.geoState.set('locating');
+    navigator.geolocation.getCurrentPosition(
+      position => {
+        this.geo.set({
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+          accuracy: position.coords.accuracy
+        });
+        this.geoState.set('idle');
+      },
+      error => {
+        this.geoState.set(error.code === error.PERMISSION_DENIED ? 'denied' : 'unsupported');
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
+  }
+
+  clearGeo(): void {
+    this.geo.set(null);
+    this.geoState.set('idle');
   }
 
   setStatus(alert: Alert, status: Alert['status']): void {
