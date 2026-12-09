@@ -1,14 +1,20 @@
-version: '3.9'
+# OliveConnect - full stack.
+#
+# MongoDB runs as a 3-node replica set "rs0" (1 PRIMARY + 2 SECONDARY):
+#   - automatic failover / high availability,
+#   - multi-document transactions available if needed,
+#   - no application code change: only the connection URI changes.
+# The `mongo-init` one-shot service initiates the set once and exits.
+# See deploy/DEPLOYMENT.md ("Replica set") for details and verification commands.
 
 services:
-  mongo:
+  mongo1:
     image: mongo:7.0
-    container_name: oliveconnect-mongo
+    container_name: oliveconnect-mongo1
     restart: unless-stopped
-    environment:
-      MONGO_INITDB_DATABASE: oliveconnect
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
     volumes:
-      - mongo-data:/data/db
+      - mongo1-data:/data/db
     ports:
       - "127.0.0.1:27017:27017"
     networks:
@@ -17,7 +23,81 @@ services:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
       interval: 10s
       timeout: 5s
-      retries: 10
+      retries: 12
+
+  mongo2:
+    image: mongo:7.0
+    container_name: oliveconnect-mongo2
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
+    volumes:
+      - mongo2-data:/data/db
+    networks:
+      - oliveconnect
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  mongo3:
+    image: mongo:7.0
+    container_name: oliveconnect-mongo3
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
+    volumes:
+      - mongo3-data:/data/db
+    networks:
+      - oliveconnect
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  # One-shot: initiate rs0 exactly once, then wait for a PRIMARY before exiting.
+  mongo-init:
+    image: mongo:7.0
+    container_name: oliveconnect-mongo-init
+    restart: "no"
+    depends_on:
+      mongo1:
+        condition: service_healthy
+      mongo2:
+        condition: service_healthy
+      mongo3:
+        condition: service_healthy
+    entrypoint:
+      - bash
+      - -c
+      - |
+        set -e
+        echo "waiting for mongo1/mongo2/mongo3..."
+        until mongosh --host mongo1:27017 --quiet --eval 'db.adminCommand({ ping: 1 }).ok' >/dev/null 2>&1; do sleep 1; done
+        mongosh --host mongo1:27017 --quiet --eval '
+          try {
+            rs.status();
+            print("replica set rs0 already initiated");
+          } catch (e) {
+            if (e.codeName === "NotYetInitialized") {
+              rs.initiate({
+                _id: "rs0",
+                members: [
+                  { _id: 0, host: "mongo1:27017", priority: 2 },
+                  { _id: 1, host: "mongo2:27017", priority: 1 },
+                  { _id: 2, host: "mongo3:27017", priority: 1 }
+                ]
+              });
+              print("replica set rs0 initiated");
+            } else {
+              throw e;
+            }
+          }
+        '
+        until mongosh --host mongo1:27017 --quiet --eval 'db.hello().isWritablePrimary' | grep -q true; do sleep 1; done
+        echo "replica set rs0 ready (PRIMARY elected)"
+    networks:
+      - oliveconnect
 
   backend:
     build:
@@ -27,11 +107,11 @@ services:
     container_name: oliveconnect-backend
     restart: unless-stopped
     depends_on:
-      mongo:
-        condition: service_healthy
+      mongo-init:
+        condition: service_completed_successfully
     environment:
       SPRING_PROFILES_ACTIVE: docker
-      SPRING_DATA_MONGODB_URI: mongodb://mongo:27017/oliveconnect
+      SPRING_DATA_MONGODB_URI: mongodb://mongo1:27017,mongo2:27017,mongo3:27017/oliveconnect?replicaSet=rs0
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (see .env.example)}
       SERVER_PORT: 8080
     ports:
@@ -78,7 +158,9 @@ services:
       - oliveconnect
 
 volumes:
-  mongo-data:
+  mongo1-data:
+  mongo2-data:
+  mongo3-data:
 
 networks:
   oliveconnect:

@@ -47,13 +47,18 @@ docker compose up --build
 
 Then open **http://localhost**.
 
+MongoDB is started as a **3-node replica set** (`rs0`, 1 PRIMARY + 2 SECONDARY):
+the one-shot `mongo-init` service runs `rs.initiate()` once, then the backend
+connects with `?replicaSet=rs0`. See `deploy/DEPLOYMENT.md` for status and
+failover commands.
+
 | Service | URL |
 | --- | --- |
 | Web app | http://localhost |
 | API / Swagger UI | http://localhost:8080/swagger-ui.html |
 | Health check | http://localhost:8080/actuator/health |
 | Prometheus | http://localhost:9090 |
-| MongoDB | `mongodb://localhost:27017/oliveconnect` (localhost only) |
+| MongoDB | replica set `rs0` (3 nodes); host access: `mongodb://localhost:27017/oliveconnect?directConnection=true` |
 
 Stop with `Ctrl+C`, or `docker compose down` from another terminal. Add `-v` (`docker compose down -v`) to also delete the database and get fresh demo data on the next start.
 

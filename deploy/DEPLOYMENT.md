@@ -61,19 +61,83 @@ Or use `deploy\start-oliveconnect.ps1` and `deploy\stop-oliveconnect.ps1`.
 
 ## Full stack start order
 
-1. **MongoDB** on 27017
+1. **MongoDB** on 27017, replica set `rs0`
    ```powershell
-   & "C:\Program Files\MongoDB\Server\8.3\bin\mongod.exe" --dbpath "C:\Users\marwe\OliveConnect\.localdb\data" --logpath "C:\Users\marwe\OliveConnect\.localdb\log\mongod.log" --bind_ip 127.0.0.1 --port 27017
+   & "C:\Program Files\MongoDB\Server\8.3\bin\mongod.exe" --dbpath "C:\Users\marwe\OliveConnect\.localdb\data" --logpath "C:\Users\marwe\OliveConnect\.localdb\log\mongod.log" --bind_ip 127.0.0.1 --port 27017 --replSet rs0
+
+   # first run only (idempotent: skip if rs.status() already works)
+   mongosh --quiet --eval "rs.initiate({_id:'rs0',members:[{_id:0,host:'127.0.0.1:27017'}]})"
    ```
-2. **Backend** on 8082, with the Nginx origin allowed by CORS
+2. **Backend** on 8082, with the Nginx origin allowed by CORS and the replica-set URI
    ```powershell
    $env:JAVA_HOME="C:\Users\marwe\tools\jdk21\jdk-21.0.13.1+2"
    $env:SERVER_PORT="8082"
    $env:SPRING_PROFILES_ACTIVE="dev"
    $env:APP_CORS_ALLOWED_ORIGINS="http://localhost:8088,http://127.0.0.1:8088,http://localhost:4200,http://127.0.0.1:4200"
+   $env:SPRING_DATA_MONGODB_URI="mongodb://127.0.0.1:27017/oliveconnect?replicaSet=rs0"
    java -jar backend\target\oliveconnect.jar
    ```
 3. **Nginx** on 8088 (serves the pre-built SPA, so no Node needed at runtime)
+
+## Replica set (MongoDB)
+
+MongoDB runs as a replica set named **`rs0`**. The application code is unchanged:
+only the connection URI changes, because the MongoDB driver handles discovery,
+primary election and reconnection.
+
+| Environment | Topology | URI |
+| --- | --- | --- |
+| Local (`start-oliveconnect.ps1`) | 1 node (`127.0.0.1:27017`) | `mongodb://127.0.0.1:27017/oliveconnect?replicaSet=rs0` |
+| Docker Compose | 3 nodes (`mongo1`, `mongo2`, `mongo3`) | `mongodb://mongo1:27017,mongo2:27017,mongo3:27017/oliveconnect?replicaSet=rs0` |
+
+- **Local dev = single-node replica set.** Enough to exercise `rs.status()`,
+  change streams and multi-document transactions. It is *not* highly available:
+  with one node there is no second member to elect if it stops.
+- **Docker Compose = 3-node replica set** (1 PRIMARY + 2 SECONDARY). `mongo-init`
+  calls `rs.initiate()` once and waits for a PRIMARY before the backend starts.
+
+Why use a replica set at all: automatic failover (a SECONDARY is elected PRIMARY
+if the current one dies), configurable write concern/durability, and
+multi-document transactions (only available on replica sets, not on a standalone
+`mongod`).
+
+### Verify (local)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\replica-status.ps1
+# or directly:
+mongosh --quiet --eval "rs.status().members.forEach(m => print(m.name + ' -> ' + m.stateStr))"
+# 127.0.0.1:27017 -> PRIMARY
+```
+
+### Verify (Docker)
+
+```bash
+docker exec oliveconnect-mongo1 mongosh --quiet --eval "rs.status().members.forEach(m => print(m.name + ' -> ' + m.stateStr))"
+# mongo1:27017 -> PRIMARY
+# mongo2:27017 -> SECONDARY
+# mongo3:27017 -> SECONDARY
+```
+
+### Failover demo (Docker)
+
+```bash
+docker stop oliveconnect-mongo1
+sleep 10
+docker exec oliveconnect-mongo2 mongosh --quiet --eval "rs.status().members.forEach(m => print(m.name + ' -> ' + m.stateStr))"
+# one of mongo2/mongo3 is now PRIMARY
+docker start oliveconnect-mongo1
+```
+
+### Notes / limits
+
+- Only `mongo1` is published to the host (`127.0.0.1:27017`). A tool connecting
+  from the host must use `?directConnection=true`, because the set advertises the
+  Docker hostnames `mongo1/2/3`, which do not resolve on the host.
+- The compose topology uses the new volumes `mongo1-data`, `mongo2-data`,
+  `mongo3-data`. Starting from scratch reseeds the demo data on backend boot.
+- A replica set is **not** sharding: it replicates the same data for availability;
+  it does not partition data across nodes.
 
 ## Build the SPA for deployment
 
