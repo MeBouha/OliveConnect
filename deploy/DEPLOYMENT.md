@@ -101,10 +101,19 @@ Defence in depth, split between nginx (edge) and Spring Boot (application):
 | Edge | `client_max_body_size 16m` — caps request bodies | nginx |
 | Edge | Real client IP/proto forwarded (`X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`) | nginx |
 | Edge | Request/error logging for auditing (`access.log`, `api_access.log`, `error.log`) | nginx |
+| Edge | **Security headers** — `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Content-Security-Policy` (HSTS in the HTTPS template) | nginx `add_header` |
+| Edge | **Timeouts** 10s/60s/60s (anti-slowloris); `proxy_hide_header` avoids duplicate upstream headers | nginx |
 | App | **JWT authentication** (stateless) + `@PreAuthorize` role checks | Spring Security |
 | App | `BCrypt` password hashing | Spring Security |
 | App | Public-only: `/api/auth/**`, `/api/orchards/map`, Swagger, `/actuator/health` | `SecurityConfig` |
 | App | **CORS** restricted to configured origins (moot in prod: same-origin via proxy) | `SecurityConfig` |
+
+### Performance (nginx)
+- **Compression**: `gzip` for JS/CSS/JSON/XML/SVG.
+- **Kernel/IO**: `sendfile`, `tcp_nopush`, `tcp_nodelay`.
+- **Connection reuse**: upstream `keepalive 16` + `keepalive_requests 1000`.
+- **Static caching**: `open_file_cache` (metadata) and `expires 30d` + `Cache-Control immutable` for hashed assets; `index.html` `no-store`.
+- **Concurrency**: max 20 simultaneous connections per IP; API capped at 10 req/s (burst 20).
 
 ### Optional IP allow-list
 Disabled by default (commented in `oliveconnect-nginx.conf`). To restrict the API

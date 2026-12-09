@@ -7,11 +7,45 @@ limit_conn_zone $binary_remote_addr zone=conn:10m;
 limit_req_status  429;
 limit_conn_status 429;
 
+# Performance: compression, connection reuse, static caching.
+gzip on;
+gzip_min_length 256;
+gzip_comp_level 5;
+gzip_vary on;
+gzip_proxied any;
+gzip_types text/plain text/css application/javascript application/json
+           application/xml text/xml image/svg+xml;
+sendfile        on;
+tcp_nopush      on;
+tcp_nodelay     on;
+keepalive_timeout  65;
+keepalive_requests 1000;
+client_max_body_size    16m;
+client_body_buffer_size 16k;
+open_file_cache          max=1000 inactive=20s;
+open_file_cache_valid    30s;
+open_file_cache_min_uses 2;
+open_file_cache_errors   on;
+
+# Security: hide server version and avoid duplicate upstream security headers.
+server_tokens off;
+proxy_hide_header X-Frame-Options;
+proxy_hide_header X-Content-Type-Options;
+proxy_hide_header X-XSS-Protection;
+
 server {
     listen ${PORT};
     server_name _;
     root /usr/share/nginx/html;
     index index.html;
+
+    # Security headers (HTTPS is terminated at the platform edge -> HSTS enabled).
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header Permissions-Policy "geolocation=(self), camera=(), microphone=()" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: https: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'unsafe-inline'; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'" always;
 
     # Stricter limit on credential submission (brute-force mitigation).
     location = /api/auth/login {
