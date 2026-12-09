@@ -81,7 +81,7 @@ Ces index sont déclarés deux fois pour garantir la cohérence : annotations `@
 
 ### 4.4 Partition-like design (candidats de sharding)
 
-Le déploiement cible un replica set mono-nœud ; les clés suivantes sont documentées pour une évolution vers un cluster sans changer le modèle :
+Le déploiement local utilise un replica set mono-nœud `rs0` (PRIMARY) ; `docker-compose.yml` fournit un replica set à 3 nœuds (`mongo1`/`mongo2`/`mongo3`, 1 PRIMARY + 2 SECONDARY) pour la haute disponibilité. Les clés suivantes sont documentées pour une évolution vers un cluster shardé sans changer le modèle :
 
 - `orchards` : `{farmerId: 1, _id: 1}` — isole les données par coopérateur ; l'index 2dsphere reste local à chaque shard et la carte interroge un bbox borné.
 - `maturity_readings` : `{orchardId: 1, recordedAt: 1}` — les écritures d'un même verger restent sur le même shard et les lectures temporelles sont des plages contiguës.
@@ -116,7 +116,7 @@ Les endpoints `/api/orchards`, `/api/harvests` et `/api/tours` exposent les opé
 
 ### 7.2 F2 — Alertes et notifications
 
-Les alertes sont géolocalisées avec un `Point` GeoJSON et suivent le cycle `OPEN → IN_PROGRESS → RESOLVED`. `AlertService` restreint la lecture au cultivateur propriétaire pour `FARMER`, tandis que les rôles de coordination voient la file globale. Chaque changement de statut crée une `Notification` indexée par utilisateur, avec purge TTL à 90 jours.
+Les alertes sont géolocalisées avec un `Point` GeoJSON et suivent le cycle `OPEN → ACKNOWLEDGED → RESOLVED`. `AlertService` restreint la lecture au cultivateur propriétaire pour `FARMER`, tandis que les rôles de coordination voient la file globale. Chaque changement de statut crée une `Notification` indexée par utilisateur, avec purge TTL à 90 jours.
 
 ### 7.3 F3 — Ressources, disponibilité et stocks
 
@@ -163,6 +163,10 @@ docker compose up --build
 ## 10. Déploiement et supervision
 
 `backend/Dockerfile` construit l'application avec Maven 3.9.9 puis l'exécute dans un JRE Eclipse Temurin 21 Alpine sous l'utilisateur `oliveconnect`, avec un healthcheck HTTP. `infra/frontend.Dockerfile` compile Angular avec Node 22 puis sert `dist/frontend/browser` via Nginx 1.27 Alpine. `infra/nginx-docker.conf` reverse-proxie `/api/` vers `http://backend:8080` ; `infra/nginx.conf` fournit l'équivalent pour une installation Ubuntu 22.04 nue avec `infra/oliveconnect.service`. `scripts/backup.sh` archive MongoDB avec rétention. `infra/prometheus.yml` scrape `backend:8080/actuator/prometheus` dans Docker et `127.0.0.1:8080` en installation nue.
+
+### 10.1 Replica set
+
+Le backend se connecte avec `?replicaSet=rs0`. En local, `deploy/start-oliveconnect.ps1` démarre `mongod --replSet rs0` et initialise le set ; `deploy/replica-status.ps1` affiche l'état. Dans Docker Compose, les services `mongo1`, `mongo2` et `mongo3` sont complétés par `mongo-init`, qui exécute `rs.initiate()` une seule fois puis attend le PRIMARY ; l'URI backend liste les trois hôtes. Un PRIMARY + deux SECONDARY assurent l'élection automatique en cas de panne et rendent les transactions multi-documents disponibles. Le montage de démonstration n'active pas l'authentification interne (keyfile) et le code applicatif n'utilise pas encore de transactions.
 
 ## 11. Contrat d'API
 
