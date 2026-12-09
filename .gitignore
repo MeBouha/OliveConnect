@@ -31,3 +31,4 @@ backups/
 .localdb/
 deploy/logs/
 Rapport_OliveConnect_corrige.docx
+backend/logs/

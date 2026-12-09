@@ -89,6 +89,36 @@ Output: `frontend\dist\frontend\browser`. Nginx serves that directory directly.
 Port 80 is taken by Apache (`httpd`), 8080 by eXist-db, 8081 by Oracle TNS listener.
 That is why this deployment listens on **8088** and the backend on **8082**.
 
+## Security
+
+Defence in depth, split between nginx (edge) and Spring Boot (application):
+
+| Layer | Control | Where |
+| --- | --- | --- |
+| Edge | **Reverse proxy** — backend `:8082` is never exposed; only `/api`, `/swagger-ui`, `/api-docs` are forwarded | nginx |
+| Edge | **Rate limiting** — `10 r/s` per IP on `/api` (burst 20), **`5 r/min`** on `/api/auth/login` (burst 3), max 20 concurrent conns; excess returns **429** | `limit_req` / `limit_conn` |
+| Edge | `server_tokens off` — hides nginx version | nginx |
+| Edge | `client_max_body_size 16m` — caps request bodies | nginx |
+| Edge | Real client IP/proto forwarded (`X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`) | nginx |
+| Edge | Request/error logging for auditing (`access.log`, `api_access.log`, `error.log`) | nginx |
+| App | **JWT authentication** (stateless) + `@PreAuthorize` role checks | Spring Security |
+| App | `BCrypt` password hashing | Spring Security |
+| App | Public-only: `/api/auth/**`, `/api/orchards/map`, Swagger, `/actuator/health` | `SecurityConfig` |
+| App | **CORS** restricted to configured origins (moot in prod: same-origin via proxy) | `SecurityConfig` |
+
+### Optional IP allow-list
+Disabled by default (commented in `oliveconnect-nginx.conf`). To restrict the API
+to this machine/LAN, uncomment inside `location /api/`:
+
+```nginx
+allow 127.0.0.1;        # localhost (this PC) — always keep this
+allow ::1;              # localhost IPv6
+allow 192.168.1.0/24;   # your private LAN
+deny  all;              # everyone else -> 403
+```
+
+> Keep a `127.0.0.1` allow line, or you lock yourself out.
+
 ## Verified
 
 - `GET /healthz` -> 200

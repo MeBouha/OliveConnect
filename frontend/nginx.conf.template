@@ -1,12 +1,37 @@
+# Rate limiting / abuse protection (per client IP).
+# NOTE: envsubst only replaces real environment variables, so $binary_remote_addr
+# / $remote_addr are left untouched.
+limit_req_zone  $binary_remote_addr zone=api:10m   rate=10r/s;
+limit_req_zone  $binary_remote_addr zone=login:10m rate=5r/m;
+limit_conn_zone $binary_remote_addr zone=conn:10m;
+limit_req_status  429;
+limit_conn_status 429;
+
 server {
     listen ${PORT};
     server_name _;
     root /usr/share/nginx/html;
     index index.html;
 
+    # Stricter limit on credential submission (brute-force mitigation).
+    location = /api/auth/login {
+        limit_req  zone=login burst=3 nodelay;
+        proxy_pass ${BACKEND_URL};
+        proxy_ssl_server_name on;
+        proxy_set_header Host $proxy_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_redirect off;
+    }
+
     # Proxy /api to the backend service (BACKEND_URL = backend public URL, no trailing slash).
     # Keeps the browser same-origin so no CORS/JWT cookie issues.
     location /api/ {
+        # abuse protection: 10 req/s per IP (20 burst), max 20 concurrent
+        limit_req  zone=api burst=20 nodelay;
+        limit_conn conn 20;
+
         proxy_pass ${BACKEND_URL};
         proxy_ssl_server_name on;
         proxy_set_header Host $proxy_host;
